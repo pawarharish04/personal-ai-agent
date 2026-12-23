@@ -1,7 +1,8 @@
 const crypto = require('crypto');
 
 class ApprovalGate {
-  constructor(db, getWindow) {
+  constructor(db, getWindow, timeoutMs = 120000) {
+    this.timeoutMs = timeoutMs;
     this.db = db;
     this.getWindow = getWindow;
     this.pendingRequests = new Map(); // id -> { resolve, toolName, params }
@@ -12,7 +13,7 @@ class ApprovalGate {
    * Blocks execution until the user confirms or denies in the UI.
    * Writes decision + outcome to local audit_log (with risk_level from db.js map).
    */
-  async requestApproval(toolName, params, executeFn) {
+  async requestApproval(toolName, params, executeFn, summary = '') {
     const id = crypto.randomUUID();
     const window = typeof this.getWindow === 'function' ? this.getWindow() : this.getWindow;
 
@@ -27,19 +28,24 @@ class ApprovalGate {
 
     // Create approval promise — resolved by handleUserResponse
     const approvalPromise = new Promise((resolve) => {
-      this.pendingRequests.set(id, { resolve, toolName, params });
+      const timer = setTimeout(() => {
+        if (this.pendingRequests.delete(id)) resolve({ approved: false, timedOut: true });
+      }, this.timeoutMs);
+      this.pendingRequests.set(id, { resolve, toolName, params, timer });
     });
 
-    window.webContents.send('approval:request', { id, toolName, params });
+    window.webContents.send('approval:request', { id, toolName, params, summary });
 
-    const { approved } = await approvalPromise;
+    const { approved, timedOut } = await approvalPromise;
 
     if (!approved) {
-      this.db.logAudit(toolName, params, 'declined', 'User denied action');
+      this.db.logAudit(toolName, params, 'declined', timedOut ? 'Approval timed out' : 'User denied action');
       return {
         success: false,
         userDeclined: true,
-        message: `Action '${toolName}' was DECLINED by the user.`
+        message: timedOut
+          ? `Action '${toolName}' was DECLINED because approval timed out.`
+          : `Action '${toolName}' was DECLINED by the user.`
       };
     }
 
@@ -60,6 +66,7 @@ class ApprovalGate {
   handleUserResponse(id, approved) {
     if (this.pendingRequests.has(id)) {
       const request = this.pendingRequests.get(id);
+      clearTimeout(request.timer);
       this.pendingRequests.delete(id);
       request.resolve({ approved });
     }

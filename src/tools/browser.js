@@ -1,4 +1,5 @@
 const { chromium } = require('playwright');
+const { assertPublicUrl } = require('../security/redact');
 
 class BrowserTool {
   constructor() {
@@ -22,8 +23,9 @@ class BrowserTool {
    * Safe: Navigate to a URL
    */
   async navigate(url) {
+    const safeUrl = assertPublicUrl(url); // SSRF guard: no localhost/private/metadata
     const page = await this.getPage();
-    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    const response = await page.goto(safeUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
     const title = await page.title();
     return {
       status: 'navigated',
@@ -111,7 +113,7 @@ class BrowserTool {
     return {
       status: 'filled',
       selector,
-      value
+      valueLength: String(value).length
     };
   }
 

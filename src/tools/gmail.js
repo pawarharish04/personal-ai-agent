@@ -26,11 +26,11 @@ function extractBody(payload) {
 
   function traverse(part) {
     if (part.mimeType === 'text/plain' && part.body && part.body.data) {
-      const decoded = Buffer.from(part.body.data, 'base64').toString('utf8');
-      textBody += decoded + '\\n';
+      const decoded = Buffer.from(part.body.data.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+      textBody += decoded + '\n';
     } else if (part.mimeType === 'text/html' && part.body && part.body.data) {
-      const decoded = Buffer.from(part.body.data, 'base64').toString('utf8');
-      htmlBody += decoded + '\\n';
+      const decoded = Buffer.from(part.body.data.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+      htmlBody += decoded + '\n';
     } else if (part.parts && part.parts.length > 0) {
       for (const p of part.parts) {
         traverse(p);
@@ -47,10 +47,10 @@ function extractBody(payload) {
   if (htmlBody.trim()) {
     // Strip styles, scripts, and HTML tags for a clean text summary
     return htmlBody
-      .replace(/<style[^>]*>[\\s\\S]*?<\\/style>/gi, '')
-      .replace(/<script[^>]*>[\\s\\S]*?<\\/script>/gi, '')
-      .replace(/<\\/?[^>]+(>|$)/g, ' ')
-      .replace(/\\s+/g, ' ')
+      .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
+      .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
+      .replace(/<\/?[^>]+(>|$)/g, ' ')
+      .replace(/\s+/g, ' ')
       .trim();
   }
   
@@ -88,7 +88,8 @@ async function gmailListMessages(params = {}, tokensFilePath) {
         const detailRes = await gmail.users.messages.get({
           userId: 'me',
           id: msg.id,
-          format: 'full'
+          format: 'metadata',
+          metadataHeaders: ['From', 'To', 'Subject', 'Date']
         });
 
         const payload = detailRes.data.payload || {};
@@ -127,6 +128,9 @@ async function gmailListMessages(params = {}, tokensFilePath) {
 async function gmailSendMessage(params, tokensFilePath) {
   if (!params.to || !params.subject || !params.body) {
     throw new Error('Missing required parameters: to, subject, and body are all required.');
+  }
+  if (/[\r\n]/.test(params.to) || /[\r\n]/.test(params.subject)) {
+    throw new Error('Invalid email header: recipient and subject must not contain line breaks.');
   }
 
   const authManager = getAuthManager(tokensFilePath);

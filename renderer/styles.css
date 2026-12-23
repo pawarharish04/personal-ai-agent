@@ -742,3 +742,12 @@ button:focus-visible, textarea:focus-visible {
   0%, 100% { opacity: 0.2; transform: scale(0.8); }
   50% { opacity: 1; transform: scale(1.1); }
 }
+
+/* ---------- Agent timeline / memory / approvals ---------- */
+.agent-timeline { margin: 8px 0; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; font-size: 13px; color: var(--text-secondary); }
+.timeline-row { padding: 2px 0; }
+.memory-panel { margin: 8px 0; padding: 10px; border: 1px solid var(--border); border-radius: 10px; font-size: 13px; max-height: 260px; overflow-y: auto; }
+.memory-row { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; }
+.memory-forget-btn { background: none; border: 1px solid var(--border); border-radius: 6px; color: var(--text-secondary); cursor: pointer; padding: 2px 8px; }
+.approval-summary { font-weight: 600; margin: 0 0 10px; }
+.hidden { display: none !important; }

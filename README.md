@@ -1,6 +1,6 @@
 # Personal AI Agent
 
-A **local-first** desktop assistant powered by Groq (`openai/gpt-oss-20b`). Browses the web, reads and sends email, and manages your Google Calendar — all while keeping every piece of data encrypted on your own machine. No backend, no cloud storage, no analytics.
+A **local-first** desktop assistant powered by Groq (`openai/gpt-oss-120b`). Browses the web, reads and sends email, and manages your Google Calendar — all while keeping every piece of data encrypted on your own machine. No backend, no cloud storage, no analytics.
 
 ---
 
@@ -15,8 +15,16 @@ A **local-first** desktop assistant powered by Groq (`openai/gpt-oss-20b`). Brow
 | **Send email** | `gmail_send_message` | ✅ Yes |
 | **View calendar** | `calendar_list_events` | No |
 | **Create event** | `calendar_create_event` | ✅ Yes |
+| **Workspace files** | `workspace_list/read/search` | No |
+| **Write file** | `workspace_write` | ✅ Yes |
+| **Git** | `git_status/diff` no, `git_commit` | ✅ Yes (commit) |
+| **Terminal (workspace only)** | `terminal_run` | ✅ Yes |
+| **Memory** | `memory_list` no, `memory_forget` | ✅ Yes (forget) |
+| **Reminders** | `reminder_create/list` | No |
 
-Every action with a side-effect is blocked behind a user-approval dialog before it runs. Every decision is written to a local audit log.
+Every action with a side-effect is blocked behind a user-approval dialog before it runs. Every decision is written to a local audit log (sensitive params redacted).
+
+Also included: streaming replies with a live tool timeline and stop button, memory extraction after each turn (view/forget facts from the Memory panel), relevance-ranked memory recall, a jailed workspace folder (`AGENT_WORKSPACE_DIR`, default `~/PersonalAgentWorkspace`) for file/git/terminal tools, reminders with desktop notifications, system-tray background mode, tool parameter validation + timeouts, SSRF guard on browser navigation, and unit tests (`npm test`) + CI.
 
 ---
 

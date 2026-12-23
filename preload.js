@@ -9,6 +9,13 @@ contextBridge.exposeInMainWorld('api', {
   deleteSession: (sessionId) => ipcRenderer.invoke('chat:delete-session', sessionId),
   getAuditLogs: () => ipcRenderer.invoke('chat:get-audit-logs'),
   getStorageHealth: () => ipcRenderer.invoke('storage:get-health'),
+  cancelCurrent: () => ipcRenderer.invoke('chat:cancel'),
+  listFacts: () => ipcRenderer.invoke('memory:list'),
+  deleteFact: (id) => ipcRenderer.invoke('memory:delete', id),
+  listReminders: () => ipcRenderer.invoke('reminders:list'),
+  onAgentEvent: (callback) => {
+    ipcRenderer.on('agent:event', (_event, data) => callback(data));
+  },
   onApprovalRequest: (callback) => {
     ipcRenderer.on('approval:request', (_event, data) => callback(data));
   },
