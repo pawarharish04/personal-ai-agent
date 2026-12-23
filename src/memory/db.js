@@ -1,6 +1,7 @@
 const Database = require('better-sqlite3');
 const path = require('path');
 const fs = require('fs');
+const { redactParams } = require('../security/redact');
 
 // Risk level constants used by ApprovalGate and MemoryManager pruning
 const RISK_LEVELS = {
@@ -12,17 +13,29 @@ const RISK_LEVELS = {
 
 // Map tool names to their risk level for audit log
 const TOOL_RISK_LEVELS = {
-  dummy_safe_action: RISK_LEVELS.SAFE,
+  web_search: RISK_LEVELS.SAFE,
   browser_navigate: RISK_LEVELS.SAFE,
   browser_read_page: RISK_LEVELS.SAFE,
+  browser_find: RISK_LEVELS.SAFE,
   gmail_list_messages: RISK_LEVELS.SAFE,
+  gmail_read_message: RISK_LEVELS.SAFE,
   calendar_list_events: RISK_LEVELS.SAFE,
+  workspace_list: RISK_LEVELS.SAFE,
+  workspace_read: RISK_LEVELS.SAFE,
+  workspace_search: RISK_LEVELS.SAFE,
+  git_status: RISK_LEVELS.SAFE,
+  git_diff: RISK_LEVELS.SAFE,
+  memory_list: RISK_LEVELS.SAFE,
+  reminder_list: RISK_LEVELS.SAFE,
   browser_click: RISK_LEVELS.LOW,
   browser_fill_form: RISK_LEVELS.LOW,
-  dummy_risky_action: RISK_LEVELS.LOW,
+  reminder_create: RISK_LEVELS.LOW,
+  memory_forget: RISK_LEVELS.LOW,
   gmail_send_message: RISK_LEVELS.MEDIUM,
   calendar_create_event: RISK_LEVELS.MEDIUM,
-  dangerous_system_wipe: RISK_LEVELS.HIGH
+  workspace_write: RISK_LEVELS.MEDIUM,
+  git_commit: RISK_LEVELS.MEDIUM,
+  terminal_run: RISK_LEVELS.HIGH
 };
 
 class AgentDatabase {
@@ -132,6 +145,18 @@ class AgentDatabase {
       );
     `);
 
+    // Reminders / scheduled nudges (survive restart, polled by main process)
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS reminders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        text TEXT NOT NULL,
+        due_at INTEGER NOT NULL,
+        done INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(due_at, done);
+    `);
+
     // MemoryManager bookkeeping (last run timestamps, etc.)
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS storage_meta (
@@ -163,7 +188,11 @@ class AgentDatabase {
   }
 
   getMessages(limit = 100) {
-    return this.db.prepare('SELECT id, role, content, timestamp FROM messages ORDER BY id ASC LIMIT ?').all(limit);
+    // Most recent `limit` messages, returned in chronological order.
+    const rows = this.db.prepare(
+      'SELECT id, role, content, timestamp FROM messages ORDER BY id DESC LIMIT ?'
+    ).all(limit);
+    return rows.reverse();
   }
 
   clearMessages() {
@@ -173,7 +202,7 @@ class AgentDatabase {
   // ── Audit log API ────────────────────────────────────────────────────
 
   logAudit(toolName, params, decision, outcome = null, riskLevel = null) {
-    const paramsStr = typeof params === 'object' ? JSON.stringify(params) : String(params);
+    const paramsStr = typeof params === 'object' ? JSON.stringify(redactParams(params)) : String(params);
     const risk = riskLevel !== null ? riskLevel : (TOOL_RISK_LEVELS[toolName] ?? 0);
     const info = this.db.prepare(
       'INSERT INTO audit_log (tool_name, params, decision, outcome, risk_level) VALUES (?, ?, ?, ?, ?)'
@@ -244,6 +273,28 @@ class AgentDatabase {
 
   updateTaskStatus(id, status) {
     return this.db.prepare('UPDATE tasks SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(status, id);
+  }
+
+  // ── Reminders API ────────────────────────────────────────────────────
+
+  createReminder(text, dueAt) {
+    const info = this.db.prepare('INSERT INTO reminders (text, due_at, created_at) VALUES (?, ?, ?)')
+      .run(String(text), Number(dueAt), Date.now());
+    return { id: info.lastInsertRowid, text: String(text), due_at: Number(dueAt) };
+  }
+
+  listReminders(includeDone = false) {
+    return this.db.prepare(
+      `SELECT id, text, due_at, done, created_at FROM reminders ${includeDone ? '' : 'WHERE done = 0'} ORDER BY due_at ASC LIMIT 100`
+    ).all();
+  }
+
+  dueReminders(now = Date.now()) {
+    return this.db.prepare('SELECT id, text, due_at FROM reminders WHERE done = 0 AND due_at <= ? ORDER BY due_at ASC').all(now);
+  }
+
+  completeReminder(id) {
+    return this.db.prepare('UPDATE reminders SET done = 1 WHERE id = ?').run(id);
   }
 
   close() {

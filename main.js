@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, Tray, Menu, Notification, nativeImage, shell } = require('electron');
 const path = require('path');
 require('dotenv').config();
 const { Orchestrator } = require('./src/orchestrator');
@@ -10,6 +10,8 @@ let overlayWindow;
 let orchestrator;
 let approvalGate;
 let isPttActive = false;
+let tray = null;
+let isQuitting = false;
 let globalKeyConfig = { pttKey: UiohookKey.AltRight }; // Could be loaded from DB later
 
 function createOverlayWindow() {
@@ -63,6 +65,23 @@ function createWindow() {
 
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
+  // Block in-app navigation / new windows from rendered content (XSS hardening).
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('file://')) event.preventDefault();
+  });
+
+  // Background mode: closing the window hides to tray instead of quitting,
+  // so reminders/scheduler keep running. Quit from the tray menu.
+  mainWindow.on('close', (event) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -112,8 +131,44 @@ app.whenReady().then(async () => {
   orchestrator = new Orchestrator(dbPath);
 
   // 2. Initialize Approval Gate linked to Orchestrator DB and Window
-  approvalGate = new ApprovalGate(orchestrator.db, () => mainWindow);
+  const { config } = require('./src/config');
+  approvalGate = new ApprovalGate(orchestrator.db, () => mainWindow, config.approvalTimeoutMs);
   orchestrator.setApprovalGate(approvalGate);
+  orchestrator.setEventSink((event) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('agent:event', event);
+    }
+  });
+
+  // System tray (background mode)
+  try {
+    tray = new Tray(nativeImage.createEmpty());
+    tray.setToolTip('Personal AI Agent');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Show', click: () => { if (mainWindow) { mainWindow.show(); mainWindow.focus(); } } },
+      { label: 'Quit', click: () => { isQuitting = true; app.quit(); } },
+    ]));
+    tray.on('click', () => { if (mainWindow) { mainWindow.show(); mainWindow.focus(); } });
+  } catch (err) {
+    console.warn('[Tray] unavailable:', err.message);
+  }
+
+  // Reminder poller: check every 30s, notify + mark done when due.
+  setInterval(() => {
+    try {
+      for (const r of orchestrator.db.dueReminders()) {
+        orchestrator.db.completeReminder(r.id);
+        if (Notification.isSupported()) {
+          new Notification({ title: 'Reminder', body: r.text }).show();
+        }
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('agent:event', { type: 'reminder', text: r.text });
+        }
+      }
+    } catch (err) {
+      console.warn('[Reminders]', err.message);
+    }
+  }, 30000);
 
   // 3. Run maintenance in the background (non-blocking startup)
   const executeMaintenance = async () => {
@@ -174,6 +229,15 @@ app.whenReady().then(async () => {
     return orchestrator.getStorageHealth();
   });
 
+  ipcMain.handle('chat:cancel', async () => {
+    orchestrator.cancelCurrent();
+    return { success: true };
+  });
+
+  ipcMain.handle('memory:list', async () => orchestrator.listFacts());
+  ipcMain.handle('memory:delete', async (_event, id) => orchestrator.deleteFact(id));
+  ipcMain.handle('reminders:list', async () => orchestrator.listReminders());
+
   // Approval modal response from renderer
   ipcMain.on('approval:response', (_event, { id, approved }) => {
     if (approvalGate) approvalGate.handleUserResponse(id, approved);
@@ -191,6 +255,8 @@ app.whenReady().then(async () => {
   setupGlobalKeyListener();
 });
 
+app.on('before-quit', () => { isQuitting = true; });
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  // Stay alive in the tray for reminders/background work; quit via tray menu.
+  if (isQuitting && process.platform !== 'darwin') app.quit();
 });

@@ -63,8 +63,17 @@ async function calendarCreateEvent(params, tokensFilePath) {
 
   const calendarId = params.calendarId || 'primary';
 
-  let isAllDayStart = /^\\d{4}-\\d{2}-\\d{2}$/.test(params.startDateTime);
-  let isAllDayEnd = /^\\d{4}-\\d{2}-\\d{2}$/.test(params.endDateTime);
+  const startMs = Date.parse(params.startDateTime);
+  const endMs = Date.parse(params.endDateTime);
+  if (Number.isNaN(startMs) || Number.isNaN(endMs)) {
+    throw new Error('Invalid startDateTime/endDateTime: expected ISO 8601 date or date-time.');
+  }
+  if (endMs < startMs) {
+    throw new Error('Invalid event range: endDateTime is before startDateTime.');
+  }
+
+  let isAllDayStart = /^\d{4}-\d{2}-\d{2}$/.test(params.startDateTime);
+  let isAllDayEnd = /^\d{4}-\d{2}-\d{2}$/.test(params.endDateTime);
 
   // Google Calendar API strictly forbids mixing `date` and `dateTime`.
   // If one is an all-day event format and the other isn't, normalize them to both be all-day.

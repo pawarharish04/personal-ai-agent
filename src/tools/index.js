@@ -1,43 +1,17 @@
 const { browserToolInstance } = require('./browser');
+const { validateParams } = require('./validate');
+const { config } = require('../config');
+
+// Injected by the orchestrator: { workspace, memoryManager, db }
+let toolContext = {};
+function setToolContext(ctx) { toolContext = { ...toolContext, ...ctx }; }
+function need(name) {
+  if (!toolContext[name]) throw new Error(`${name} is not available yet`);
+  return toolContext[name];
+}
 
 // Central Tool Registry and Dispatcher
 const toolsRegistry = {
-  dummy_safe_action: {
-    schema: {
-      name: 'dummy_safe_action',
-      description: 'A safe read-only tool that returns system status without requiring approval.',
-      input_schema: {
-        type: 'object',
-        properties: {
-          query: { type: 'string', description: 'The query term' }
-        },
-        required: ['query']
-      }
-    },
-    risky: false,
-    execute: async (params) => {
-      return { status: 'ok', info: `Read-only system check performed for query: "${params.query}"` };
-    }
-  },
-
-  dummy_risky_action: {
-    schema: {
-      name: 'dummy_risky_action',
-      description: 'A risky tool with side-effects (e.g. sending data or modifying state) that MUST require explicit user approval.',
-      input_schema: {
-        type: 'object',
-        properties: {
-          actionName: { type: 'string', description: 'Name of the action to execute' },
-          target: { type: 'string', description: 'Target recipient or resource' }
-        },
-        required: ['actionName', 'target']
-      }
-    },
-    risky: true,
-    execute: async (params) => {
-      return { status: 'executed', message: `Executed risky action "${params.actionName}" on target "${params.target}".` };
-    }
-  },
 
   // --- Web Search ---
   web_search: {
@@ -257,8 +231,60 @@ const toolsRegistry = {
 };
 
 
+// ── Workspace / memory / reminder / git / terminal tools ────────────────
+function defineTool(name, description, properties, required, risky, execute) {
+  return { schema: { name, description, input_schema: { type: 'object', properties, required: required || [] } }, risky, execute };
+}
+
+const extraTools = {
+  workspace_list: defineTool('workspace_list', 'List files in the jailed workspace folder.', { path: { type: 'string', description: 'Relative path, default .' } }, [], false,
+    async (p) => need('workspace').list(p.path || '.')),
+  workspace_read: defineTool('workspace_read', 'Read a text file from the workspace.', { path: { type: 'string' } }, ['path'], false,
+    async (p) => need('workspace').read(p.path)),
+  workspace_search: defineTool('workspace_search', 'Search text across workspace files.', { query: { type: 'string' }, path: { type: 'string' } }, ['query'], false,
+    async (p) => need('workspace').search(p.query, p.path || '.')),
+  workspace_write: defineTool('workspace_write', 'Write/create a file in the workspace. REQUIRES USER APPROVAL.', { path: { type: 'string' }, content: { type: 'string' } }, ['path', 'content'], true,
+    async (p) => need('workspace').write(p.path, p.content)),
+  git_status: defineTool('git_status', 'Git status of the workspace repo.', {}, [], false,
+    async () => need('workspace').git(['status', '--short', '--branch'])),
+  git_diff: defineTool('git_diff', 'Git diff of the workspace repo.', {}, [], false,
+    async () => need('workspace').git(['diff', '--stat'])),
+  git_commit: defineTool('git_commit', 'Stage all workspace changes and commit. REQUIRES USER APPROVAL.', { message: { type: 'string' } }, ['message'], true,
+    async (p) => { const ws = need('workspace'); await ws.git(['add', '-A']); return ws.git(['commit', '-m', p.message]); }),
+  terminal_run: defineTool('terminal_run', 'Run a shell command inside the workspace folder only. REQUIRES USER APPROVAL.', { command: { type: 'string' } }, ['command'], true,
+    async (p) => need('workspace').runCommand(p.command, config.toolTimeoutMs)),
+  memory_list: defineTool('memory_list', 'List remembered facts about the user.', {}, [], false,
+    async () => need('memoryManager').listFacts(100)),
+  memory_forget: defineTool('memory_forget', 'Delete one remembered fact by id. REQUIRES USER APPROVAL.', { id: { type: 'number' } }, ['id'], true,
+    async (p) => { need('memoryManager').deleteFact(p.id); return { deleted: p.id }; }),
+  reminder_create: defineTool('reminder_create', 'Create a reminder. dueAt is ISO 8601 date-time.', { text: { type: 'string' }, dueAt: { type: 'string' } }, ['text', 'dueAt'], false,
+    async (p) => {
+      const due = Date.parse(p.dueAt);
+      if (!Number.isFinite(due)) throw new Error(`Invalid dueAt date: ${p.dueAt}`);
+      return need('db').createReminder(p.text, due);
+    }),
+  reminder_list: defineTool('reminder_list', 'List pending reminders.', {}, [], false,
+    async () => need('db').listReminders(false)),
+};
+Object.assign(toolsRegistry, extraTools);
+
+// Human-readable approval summary shown in the UI instead of raw JSON only.
+function summarizeToolCall(toolName, params = {}) {
+  switch (toolName) {
+    case 'gmail_send_message': return `Send email to ${params.to} — "${params.subject}"`;
+    case 'calendar_create_event': return `Create calendar event "${params.summary}" at ${params.startDateTime}`;
+    case 'workspace_write': return `Write file ${params.path} (${String(params.content || '').length} chars)`;
+    case 'terminal_run': return `Run command in workspace: ${params.command}`;
+    case 'git_commit': return `Commit workspace changes: "${params.message}"`;
+    case 'browser_click': return `Click element ${params.selector} in the browser`;
+    case 'browser_fill_form': return `Fill form field ${params.selector}`;
+    case 'memory_forget': return `Forget remembered fact #${params.id}`;
+    default: return `Run ${toolName}`;
+  }
+}
+
 /**
- * Get schemas for all registered tools to send to Claude API
+ * Get schemas for all registered tools to send to model API
  */
 function getToolSchemas() {
   return Object.values(toolsRegistry).map(t => t.schema);
@@ -270,19 +296,27 @@ function getToolSchemas() {
 async function executeToolCall(toolName, params, approvalGate) {
   const toolDef = toolsRegistry[toolName];
   if (!toolDef) {
-    throw new Error(`Tool '${toolName}' is not registered.`);
+    return { success: false, error: `Tool '${toolName}' is not registered.` };
   }
+  const { valid, errors } = validateParams(toolDef.schema, params);
+  if (!valid) {
+    return { success: false, error: `Invalid parameters for '${toolName}': ${errors.join('; ')}. Retry with valid parameters.` };
+  }
+  const withTimeout = (fn) => Promise.race([
+    fn(params),
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`Tool '${toolName}' timed out`)), config.toolTimeoutMs)),
+  ]);
 
   if (toolDef.risky) {
     if (!approvalGate) {
       throw new Error(`Approval gate required to execute risky tool '${toolName}'.`);
     }
     // Route through Approval Gate
-    return await approvalGate.requestApproval(toolName, params, toolDef.execute);
+    return await approvalGate.requestApproval(toolName, params, withTimeout, summarizeToolCall(toolName, params));
   } else {
     // Safe tool - execute directly without blocking
     try {
-      const result = await toolDef.execute(params);
+      const result = await withTimeout(toolDef.execute);
       return { success: true, result };
     } catch (err) {
       return { success: false, error: err.message };
@@ -301,5 +335,7 @@ module.exports = {
   toolsRegistry,
   getToolSchemas,
   executeToolCall,
-  registerTool
+  registerTool,
+  setToolContext,
+  summarizeToolCall
 };

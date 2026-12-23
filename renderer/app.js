@@ -124,6 +124,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const btnDecline = document.getElementById('btn-decline');
 
   let currentApprovalId = null;
+  const approvalQueue = [];
 
   // Load existing history if available
   try {
@@ -258,19 +259,32 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
 
-  window.api.onApprovalRequest((request) => {
+  function showNextApproval() {
+    const request = approvalQueue[0];
+    if (!request) {
+      currentApprovalId = null;
+      approvalModal.classList.add('hidden');
+      return;
+    }
     currentApprovalId = request.id;
+    const summaryEl = document.getElementById('approval-summary');
+    if (summaryEl) summaryEl.textContent = request.summary || '';
     approvalToolName.textContent = request.toolName;
     approvalToolParams.textContent = JSON.stringify(request.params, null, 2);
     approvalModal.classList.remove('hidden');
+  }
+
+  window.api.onApprovalRequest((request) => {
+    approvalQueue.push(request);
+    if (approvalQueue.length === 1) showNextApproval();
   });
 
   // Modal Approve Button
   btnApprove.addEventListener('click', () => {
     if (currentApprovalId) {
       window.api.respondApproval({ id: currentApprovalId, approved: true });
-      approvalModal.classList.add('hidden');
-      currentApprovalId = null;
+      approvalQueue.shift();
+      showNextApproval();
     }
   });
 
@@ -278,10 +292,93 @@ document.addEventListener('DOMContentLoaded', async () => {
   btnDecline.addEventListener('click', () => {
     if (currentApprovalId) {
       window.api.respondApproval({ id: currentApprovalId, approved: false });
-      approvalModal.classList.add('hidden');
-      currentApprovalId = null;
+      approvalQueue.shift();
+      showNextApproval();
     }
   });
+
+  // ── Agent timeline / streaming / memory ─────────────────────────────
+  const timelineEl = document.getElementById('agent-timeline');
+  const stopBtn = document.getElementById('stop-btn');
+  let streamBubble = null;
+  let streamedText = '';
+
+  function timelineAdd(text) {
+    if (!timelineEl) return;
+    timelineEl.classList.remove('hidden');
+    const row = document.createElement('div');
+    row.className = 'timeline-row';
+    row.textContent = text;
+    timelineEl.appendChild(row);
+    while (timelineEl.children.length > 12) timelineEl.removeChild(timelineEl.firstChild);
+  }
+
+  function ensureStreamBubble() {
+    if (streamBubble) return streamBubble;
+    const msgDiv = document.createElement('div');
+    msgDiv.classList.add('message-row', 'message-assistant');
+    const contentDiv = document.createElement('div');
+    contentDiv.classList.add('message-bubble', 'message-content');
+    msgDiv.appendChild(contentDiv);
+    messagesList.appendChild(msgDiv);
+    streamBubble = contentDiv;
+    return contentDiv;
+  }
+
+  if (window.api.onAgentEvent) {
+    window.api.onAgentEvent((event) => {
+      if (!event) return;
+      if (event.type === 'plan') timelineAdd('Plan: ' + event.steps.join(' → '));
+      else if (event.type === 'tool_start') timelineAdd('▶ ' + (event.summary || event.tool));
+      else if (event.type === 'tool_done') timelineAdd((event.ok ? '✓ ' : '✗ ') + event.tool);
+      else if (event.type === 'memory') event.facts.forEach(f => timelineAdd('Remembered: ' + f));
+      else if (event.type === 'reminder') appendMessage('assistant', '⏰ Reminder: ' + event.text);
+      else if (event.type === 'token') {
+        streamedText += event.text;
+        ensureStreamBubble().textContent = streamedText;
+        scrollToBottom();
+      }
+    });
+  }
+
+  if (stopBtn) {
+    stopBtn.addEventListener('click', async () => {
+      if (window.api.cancelCurrent) await window.api.cancelCurrent();
+      timelineAdd('■ Stopping…');
+    });
+  }
+
+  const memoryBtn = document.getElementById('memory-btn');
+  const memoryPanel = document.getElementById('memory-panel');
+  if (memoryBtn && memoryPanel) {
+    memoryBtn.addEventListener('click', async () => {
+      const opening = memoryPanel.classList.contains('hidden');
+      memoryPanel.classList.toggle('hidden');
+      if (!opening || !window.api.listFacts) return;
+      const facts = await window.api.listFacts();
+      memoryPanel.innerHTML = '';
+      if (!facts.length) {
+        memoryPanel.textContent = 'Nothing remembered yet. Say "remember …" in chat.';
+        return;
+      }
+      facts.forEach(fact => {
+        const row = document.createElement('div');
+        row.className = 'memory-row';
+        const label = document.createElement('span');
+        label.textContent = `[${fact.category}] ${fact.key}: ${fact.value}`;
+        const del = document.createElement('button');
+        del.textContent = 'Forget';
+        del.className = 'memory-forget-btn';
+        del.addEventListener('click', async () => {
+          await window.api.deleteFact(fact.id);
+          row.remove();
+        });
+        row.appendChild(label);
+        row.appendChild(del);
+        memoryPanel.appendChild(row);
+      });
+    });
+  }
 
   // Handle Form Submission
   chatForm.addEventListener('submit', async (e) => {
@@ -296,6 +393,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     messageInput.value = '';
     messageInput.disabled = true;
     sendBtn.disabled = true;
+    streamBubble = null;
+    streamedText = '';
+    if (timelineEl) { timelineEl.innerHTML = ''; timelineEl.classList.add('hidden'); }
+    if (stopBtn) stopBtn.classList.remove('hidden');
 
     // Append typing indicator
     const typingElem = showTypingIndicator();
@@ -310,7 +411,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     try {
       const response = await window.api.sendMessage(text);
       removeTypingIndicator(typingElem);
-      appendMessage('assistant', response.content);
+      if (streamBubble && streamedText) {
+        // Final render with markdown over the streamed plain text.
+        if (window.marked) streamBubble.innerHTML = sanitizeHtml(window.marked.parse(response.content || streamedText));
+        else streamBubble.textContent = response.content || streamedText;
+      } else {
+        appendMessage('assistant', response.content);
+      }
       
       // Refresh sidebar so the new chat shows up immediately
       loadSessionsSidebar();
@@ -327,6 +434,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       wasVoiceTriggered = false; // Reset for next turn
       messageInput.disabled = false;
       sendBtn.disabled = false;
+      if (stopBtn) stopBtn.classList.add('hidden');
       messageInput.focus();
       scrollToBottom();
     }
@@ -340,6 +448,24 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
+  // Strip scripts, event handlers, and dangerous URLs from rendered markdown.
+  function sanitizeHtml(html) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    doc.querySelectorAll('script, style, iframe, object, embed, form, link, meta').forEach(el => el.remove());
+    doc.querySelectorAll('*').forEach(el => {
+      Array.from(el.attributes).forEach(attr => {
+        const name = attr.name.toLowerCase();
+        const value = attr.value.trim().toLowerCase();
+        if (name.startsWith('on') || name === 'style' ||
+            ((name === 'href' || name === 'src') &&
+             (value.startsWith('javascript:') || value.startsWith('data:text/html')))) {
+          el.removeAttribute(attr.name);
+        }
+      });
+    });
+    return doc.body.innerHTML;
+  }
+
   function appendMessage(role, content) {
     if (typeof content !== 'string') return;
     const msgDiv = document.createElement('div');
@@ -349,7 +475,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     contentDiv.classList.add('message-bubble', 'message-content');
     
     if (role === 'assistant' && window.marked) {
-      contentDiv.innerHTML = window.marked.parse(content);
+      contentDiv.innerHTML = sanitizeHtml(window.marked.parse(content));
     } else {
       contentDiv.textContent = content;
     }

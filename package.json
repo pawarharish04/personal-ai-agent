@@ -10,16 +10,20 @@
     "calendar:test": "electron src/tools/calendar-test.js",
     "backfill:risk": "electron -e \"require('./src/memory/backfill-risk-level.js').runBackfill()\"",
     "rebuild": "electron-rebuild",
-    "postinstall": "electron-rebuild"
+    "postinstall": "electron-rebuild",
+    "check": "node -e \"const{execSync}=require('child_process');const fs=require('fs');const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.name==='node_modules'||e.name==='.git'?[]:e.isDirectory()?walk(d+'/'+e.name):e.name.endsWith('.js')?[d+'/'+e.name]:[]);walk('.').forEach(f=>execSync('node --check '+JSON.stringify(f)));console.log('syntax OK')\"",
+    "test": "node --test tests/*.test.js"
   },
   "keywords": [
     "electron",
-    "claude",
     "ai-agent",
     "local-first",
     "playwright",
     "gmail",
-    "calendar"
+    "calendar",
+    "groq",
+    "workspace",
+    "memory"
   ],
   "author": "",
   "license": "MIT",

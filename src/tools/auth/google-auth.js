@@ -155,7 +155,7 @@ class GoogleAuthManager {
               resolve(this.oauth2Client);
             } else if (reqUrl.query.error) {
               res.writeHead(400, { 'Content-Type': 'text/html' });
-              res.end(`<h1>Authentication Failed</h1><p>${reqUrl.query.error}</p>`);
+              res.end(`<h1>Authentication Failed</h1><p>${String(reqUrl.query.error).replace(/[<>&"']/g, '')}</p>`);
               server.close();
               reject(new Error(`OAuth Error: ${reqUrl.query.error}`));
             }
@@ -166,7 +166,7 @@ class GoogleAuthManager {
         }
       });
 
-      server.listen(port, () => {
+      server.listen(port, '127.0.0.1', () => {
         // Open default OS browser to consent URL
         if (shell && typeof shell.openExternal === 'function') {
           shell.openExternal(authUrl);

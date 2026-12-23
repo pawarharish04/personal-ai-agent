@@ -16,9 +16,10 @@
 //   await manager.runMaintenance();          // call on app start + daily
 //   manager.checkStorageHealth();            // call for settings/dashboard banner
 //   manager.upsertFact({...});               // call from memory-extraction step
-//   manager.getRelevantFacts(['preference']) // call before building Claude prompt
+//   manager.getRelevantFacts(['preference']) // call before building model prompt
 
 const fs = require('fs');
+const { scoreFact } = require('./extract');
 
 const RETENTION_POLICY = {
   softCapBytes: 400 * 1024 * 1024,   // 400 MB — start pruning aggressively
@@ -34,7 +35,7 @@ class MemoryManager {
   constructor(db, dbPath, { summarize } = {}) {
     // db: raw better-sqlite3 Database instance
     // summarize: async (messages: {role, content, created_at}[]) => Promise<string>
-    //            Inject so this module doesn't own a Claude client itself.
+    //            Inject so this module doesn't own a model client itself.
     this.db = db;
     this.dbPath = dbPath;
     this.summarize = summarize;
@@ -277,6 +278,32 @@ class MemoryManager {
     this.db.transaction((ids) => { for (const id of ids) touch.run(now, id); })(rows.map(r => r.id));
 
     return rows;
+  }
+
+  listFacts(limit = 200) {
+    try {
+      return this.db.prepare(
+        'SELECT id, category, key, value, confidence, source, updated_at FROM memory_facts ORDER BY updated_at DESC LIMIT ?'
+      ).all(limit);
+    } catch { return []; }
+  }
+
+  deleteFact(id) {
+    return this.db.prepare('DELETE FROM memory_facts WHERE id = ?').run(id);
+  }
+
+  clearFacts() {
+    return this.db.prepare('DELETE FROM memory_facts').run();
+  }
+
+  // Relevance recall: rank all facts against the current query, best first.
+  searchFacts(query, limit = 10) {
+    const all = this.listFacts(500);
+    return all
+      .map(f => ({ ...f, _score: scoreFact(f, query) }))
+      .filter(f => f._score > 0.4)
+      .sort((a, b) => b._score - a._score)
+      .slice(0, limit);
   }
 }
 
